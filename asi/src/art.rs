@@ -209,7 +209,7 @@ mod tests {
         struct Apartment;
         impl Drop for Apartment { fn drop(&mut self) { unsafe { CoUninitialize(); } } }
         let _apartment = Apartment;
-        let pixels = decode_icon(include_bytes!("../../assets/icon.png")).unwrap().unwrap();
+        let pixels = decode_icon(include_bytes!("../../logo.png")).unwrap().unwrap();
         assert_eq!(pixels.len(), crate::icon::PIXELS);
         // The helper must leave the caller's STA initialized, without changing its apartment.
         assert_eq!(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }, windows::core::HRESULT(1));

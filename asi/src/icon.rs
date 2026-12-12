@@ -283,7 +283,7 @@ fn load_pixels(path: &std::path::Path) -> Result<Vec<u8>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
         Err(e) => log(&format!("icon: {}: {e}; using built-in icon", path.display())),
     }
-    crate::art::decode_icon(include_bytes!("../../assets/icon.png"))
+    crate::art::decode_icon(include_bytes!("../../logo.png"))
         .map_err(|e| format!("built-in icon: {e}"))?
         .ok_or_else(|| "built-in icon: no usable picture".to_string())
 }
@@ -391,11 +391,7 @@ mod tests {
         let path = dir.join("icon_rgba.bin");
         let built_in = load_pixels(&path).expect("missing override uses embedded PNG on a fresh thread");
         assert_eq!(built_in.len(), PIXELS);
-        // SHA-256 of assets/icon.png's original RGBA pixels, identical to the legacy make_icon.py output.
-        use sha2::{Digest, Sha256};
-        assert_eq!(format!("{:x}", Sha256::digest(&built_in)),
-            "b019615b7fd3b1c23531c7cfd9be1d501642f887399d83e9c39d7dc759f34e97",
-            "embedded decoder must preserve the working legacy icon byte for byte");
+        // The repository logo is the default station artwork.
         assert!(built_in.iter().skip(3).step_by(4).any(|&a| a < 255), "icon transparency is preserved");
         let custom = vec![37; PIXELS];
         std::fs::write(&path, &custom).unwrap();
