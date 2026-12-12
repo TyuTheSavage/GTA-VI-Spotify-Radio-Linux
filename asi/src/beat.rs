@@ -140,6 +140,11 @@ fn nap(ms: u64) -> bool {
 fn run() {
     let _dead = DeadOnPanic;
     unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
+    if crate::linux_bridge::enabled() {
+        run_linux_capture();
+        unsafe { CoUninitialize(); }
+        return;
+    }
     let mut dsp = Dsp::new();
     let mut last_err = String::new();
     let mut announced = 0u32;
@@ -173,6 +178,46 @@ fn run() {
         }
     }
     unsafe { CoUninitialize(); }
+}
+
+/// Receive 48 kHz stereo float32 datagrams from the Linux companion and feed the same game audio ring.
+/// Datagrams are deliberately kept below the UDP payload limit (10 ms = 480 frames).
+fn run_linux_capture() {
+    use std::net::UdpSocket;
+    let socket = match UdpSocket::bind("127.0.0.1:47633") {
+        Ok(s) => s,
+        Err(e) => { log(&format!("beat: Linux bridge UDP bind failed: {e}")); DEAD.store(true, Ordering::SeqCst); return; }
+    };
+    let _ = socket.set_read_timeout(Some(Duration::from_millis(500)));
+    log("beat: waiting for Linux helper audio on 127.0.0.1:47633");
+    let mut packet = [0u8; 8192];
+    let mut dsp = Dsp::new();
+    let mut announced = false;
+    let mut ready = None;
+    while !STOP.load(Ordering::SeqCst) {
+        let n = match socket.recv(&mut packet) {
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => continue,
+            Err(e) => { log(&format!("beat: Linux bridge receive failed: {e}")); break; }
+        };
+        if n == 0 || n % 8 != 0 { continue; }
+        let frames = n / 8;
+        let mut stereo = Vec::with_capacity(frames * 2);
+        for b in packet[..n].chunks_exact(4) {
+            let x = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            stereo.push(if x.is_finite() { x } else { 0.0 });
+        }
+        let now = now_s();
+        crate::inject::push(Some(&stereo), frames, now);
+        let mono: Vec<f32> = stereo.chunks_exact(2).map(|c| (c[0] + c[1]) * 0.5).collect();
+        dsp.push(&mono, now, false);
+        if !announced {
+            ready = Some(CaptureReady::new(&CAPTURE_READY));
+            log("beat: Linux helper audio connected");
+            announced = true;
+        }
+    }
+    drop(ready);
 }
 
 /// The Spotify.exe whose parent is not a Spotify.exe (its tree holds the audio).

@@ -46,6 +46,38 @@ impl Art {
             && s.elapsed() < FETCH_AT[FETCH_AT.len() - 1] + Duration::from_secs(1))
     }
 
+    pub fn enabled(&self) -> bool { self.on }
+
+    /// Apply a 256x256 RGBA cover decoded by the Linux helper, then pass it to the existing texture renderer.
+    pub fn tick_external(&mut self, song_key: &str, bytes: Option<&[u8]>) {
+        if !self.on { return; }
+        if song_key != self.key {
+            self.key = song_key.to_string();
+            self.started = None;
+            self.next = FETCH_AT.len();
+            self.decoded = None;
+        }
+        let Some(bytes) = bytes else {
+            if crate::icon::art_target().is_some() { crate::icon::show_art(None); }
+            return;
+        };
+        if bytes.len() != crate::icon::PIXELS {
+            log(&format!("art: Linux helper sent {} cover bytes, want {} RGBA bytes", bytes.len(), crate::icon::PIXELS));
+            return;
+        }
+        let mut raw = 0xcbf29ce484222325u64;
+        for &b in bytes { raw = (raw ^ b as u64).wrapping_mul(0x100000001b3); }
+        if self.decoded.is_some_and(|(r, p)| r == raw && crate::icon::art_target() == Some(p)) { return; }
+        let mut px = bytes.to_vec();
+        for a in px.iter_mut().skip(3).step_by(4) { *a = 255; }
+        let h = hash(&px);
+        self.decoded = Some((raw, h));
+        if crate::icon::art_target() != Some(h) {
+            if !crate::icon::install_external_base(&px) { return; }
+            crate::icon::show_art(Some((h, px)));
+        }
+    }
+
     /// Each link tick with the song's media properties (`key`: loud::key of the song).
     pub fn tick(&mut self, props: &Props, key: &str) {
         if !self.on { return; }
@@ -104,8 +136,7 @@ fn thumbnail(props: &Props) -> windows::core::Result<Option<(u64, IRandomAccessS
     Ok(Some((h, stream.cast()?)))
 }
 
-/// Decode the built-in station PNG on the calling thread, preserving its transparency.
-/// The startup thread does not otherwise use COM; balance our initialization after all WinRT objects drop.
+/// Decode the built-in station PNG with Windows Imaging Component. The startup thread otherwise does not use COM.
 pub(crate) fn decode_icon(bytes: &[u8]) -> windows::core::Result<Option<Vec<u8>>> {
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
     let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
