@@ -59,8 +59,8 @@ And with `album_art = true`, showing the cover of the song:
   newer (tested with v1.3.0). Other runtimes for that build should work through an .asi loader (see Install);
   [Tested Layers](#tested-layers) lists the ones tried so far.
   The DLL finds the game by its code; on any other game build it logs it and changes nothing.
-* The **Spotify desktop app** (Free or Premium), not the web player
-* **Windows 11**. Windows 10 is untested: capturing one app's audio needs a recent Windows.
+* The **Spotify desktop app** (Free or Premium), not the web player, or Spotify (Launcher) on Linux.
+* **Windows 11 or CachyOS 7.3.8-1**. Windows 10 and other Linux distributions are untested: capturing one app's audio needs a recent Windows.
 
 ## Install
 
@@ -137,6 +137,7 @@ game by its code, so it should work on any of them. Only a real run shows it doe
 
 | Runtime | Runtime version | Mod version | Result | Report |
 | --- | --- | --- | --- | --- |
+| larp | v1.3.1-linux | v0.3.2-rc.2 | Works (short session so far) | TyuTheSavage (integrated Linux) |
 | larp | 1.3.0 | v0.3.2-rc.2 | Works (short session so far) | c4k3ss (maintainer) |
 | larp | 1.3.0 | v0.3.1 | Works; can crash the game after a long session (fixed in v0.3.2-rc.1) | c4k3ss (maintainer) |
 | VODKA | 0.6.3 | v0.3.2-rc.2 | Works | c4k3ss (maintainer) |
