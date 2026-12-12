@@ -39,7 +39,7 @@
 
 ## Screenshots
 
-The station on the radio wheel with the song playing, with the Spotify icon:
+The station on the radio wheel with the song playing, with the built-in station logo:
 
 <p align="center">
   <img src="docs/images/screenshot-1.png" alt="The Spotify station on the radio wheel: No Pole by Don Toliver" width="49%">
@@ -103,9 +103,10 @@ station (a shop's, another car's) plays it too; Spotify then also runs while suc
 songs can move on unheard.
 
 **Album cover:** `album_art = true` in `vi_radio.toml` shows the cover of the song that's playing as the station's icon
-(the one Spotify gives Windows for its media controls, cropped square). A song without a cover shows the Spotify icon.
+(the one Spotify gives Windows for its media controls, cropped square). A song without a cover shows the built-in logo.
 
-**Your own icon:** the Spotify icon is built into `vi_radio.asi`; no separate icon file is needed. An optional
+**Default icon:** `logo.png` is embedded as portable 256x256 RGBA pixels in `vi_radio.asi`; no separate icon file is needed.
+An optional
 `icon_rgba.bin` next to it overrides the built-in icon, so existing icons keep working. Any square picture works:
 with Python and Pillow, run `python tools/make_icon.py picture.png icon_rgba.bin`, then put the file next to
 `vi_radio.asi`. A missing, unreadable or incorrectly sized override falls back to the built-in icon.
