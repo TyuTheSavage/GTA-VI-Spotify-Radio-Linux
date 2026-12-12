@@ -36,6 +36,7 @@ pub mod files;
 pub mod art;
 pub mod update;
 pub mod pad;
+mod linux_bridge;
 mod hidpad;
 
 /// The game build every address in this DLL is for: the Xbox Series master build 1.0.2.1 (larp maps it as

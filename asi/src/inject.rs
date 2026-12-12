@@ -113,6 +113,15 @@ pub static GATED: AtomicU64 = AtomicU64::new(0);
 pub fn installed() -> bool { INSTALLED.load(Ordering::SeqCst) }
 pub fn feeding() -> bool { FEED.load(Ordering::Relaxed) }
 
+/// Linux companion audio is already isolated in a null sink, so it only needs the game-ring gate; do not touch the
+/// Windows Spotify session volume or its recovery file here.
+pub fn linux_feed(on: bool) {
+    COMP.store(1.0f32.to_bits(), Ordering::SeqCst);
+    if FEED.swap(on, Ordering::SeqCst) != on {
+        log(if on { "inject: feeding on (Linux audio bridge)" } else { "inject: feeding off (Linux audio bridge)" });
+    }
+}
+
 /// Multiply captured samples by this (1/V_LOW while Spotify is lowered).
 pub fn capture_gain() -> f32 { f(&COMP) }
 

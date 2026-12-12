@@ -152,6 +152,27 @@ pub fn show_art(cover: Option<(u64, Vec<u8>)>) {
     if let Ok(mut a) = ART.lock() { a.want = Some(cover); }
 }
 
+/// Wine cannot decode the embedded PNG through WinRT. With album art enabled, the first cover arrives as raw RGBA
+/// from the Linux helper; use it to initialize the stable base texture, then the normal keep()/art() path installs it.
+pub fn install_external_base(px: &[u8]) -> bool {
+    if px.len() != PIXELS { return false; }
+    if ICON_BUF.load(Ordering::SeqCst) != 0 { return true; }
+    let image = crate::image_base();
+    if image == 0 { return false; }
+    let r = radio_object(image);
+    if r == 0 { return false; }
+    let Some(row) = (unsafe { our_row(r) }) else { return false };
+    let buf = unsafe { VirtualAlloc(std::ptr::null(), PIXELS, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) as usize };
+    if buf == 0 { log("icon: no memory for deferred Linux base"); return false; }
+    unsafe { std::ptr::copy_nonoverlapping(px.as_ptr(), buf as *mut u8, PIXELS); }
+    let old = unsafe { rq(row + 8) };
+    if old != VAULT_ICON_KEY as usize { OLD_ROW_ICON.store(old, Ordering::SeqCst); }
+    unsafe { wq(row + 8, VAULT_ICON_KEY as usize); set_changed(r); }
+    ICON_BUF.store(buf, Ordering::SeqCst);
+    log("icon: using first Linux cover to initialize the deferred icon texture");
+    true
+}
+
 /// What the wheel shows or is about to: the hash of a cover, or None for the Spotify icon. A cover that could not be
 /// made is not shown, so art.rs asks for it again at its next read.
 pub fn art_target() -> Option<u64> {
@@ -275,7 +296,14 @@ pub unsafe extern "system" fn vi_icon_install(_: *const u64) -> u32 {
     let r = radio_object(image); if r == 0 { return 2; }
     if ICON_BUF.load(Ordering::SeqCst) != 0 { log("icon: already installed or waiting for the wheel"); return 0; }
     let path = crate::our_dir().join("icon_rgba.bin");
-    let data = match load_pixels(&path) { Ok(data) => data, Err(e) => { log(&format!("icon: {e}")); return 3; } };
+    let data = match load_pixels(&path) {
+        Ok(data) => data,
+        Err(e) if crate::linux_bridge::enabled() => {
+            log(&format!("icon: {e}; deferring texture until Linux artwork arrives"));
+            return 0;
+        }
+        Err(e) => { log(&format!("icon: {e}")); return 3; }
+    };
     use sha2::{Digest, Sha256};
     log(&format!("icon: {} pixels SHA-256 {:x}", if path.is_file() { "override/fallback" } else { "built-in" }, Sha256::digest(&data)));
     // the title's thread-local block, as larp makes it before calling title code from its own threads
