@@ -30,8 +30,8 @@
   it, whatever song the game would have played underneath
 * **Local files too** - Spotify plays local files without its loudness normalization (often several dB louder); each
   file is measured beforehand and turned down to the same level
-* **Follows the radio** - tune to it (in a car or on headphones) and Spotify plays, tune away or switch the radio off
-  and it pauses
+* **Follows the radio** - tune to it (in a car, on headphones or on a radio in the world) and Spotify plays, tune away
+  or switch the radio off and it pauses
 * **Song and artists on the wheel** - the title and every artist of what's playing, live
 * **Album cover (optional)** - the station's icon on the wheel can show the cover of the song that's playing
 * **Dances to the beat** - your character's in-car dance follows the real tempo of the song
@@ -77,6 +77,12 @@ And with `album_art = true`, showing the cover of the song:
 Settings go in a `vi_radio.toml` text file next to `vi_radio.asi`, one per line, e.g. `album_art = true`. All are
 optional; the ones below are explained where they matter.
 
+**Radios in the world:** only your own radio (the car you're in, or headphones) plays Spotify. It keeps playing when
+you get out of the car or a cutscene starts, for as long as the game keeps that radio playing; when the game turns it
+off, Spotify pauses. With `world_radios = true` in `vi_radio.toml`, a radio elsewhere that the game tunes to the
+station (a shop's, another car's) plays it too; Spotify then also runs while such a radio plays out of earshot, so
+songs can move on unheard.
+
 Keep Spotify's **Normalize volume** on (Settings > Playback, level *Normal*): songs then come out as loud as the
 game's. With normalization off everything plays louder.
 
@@ -97,12 +103,6 @@ with your keyboard's media keys (Next / Previous Track). The wheel follows. `con
 plays through the station. To keep it playing on your PC instead, put `pause_on_start = false` in `vi_radio.toml`;
 the station then takes it over while you listen and gives it back playing when you tune away.
 
-**Radios in the world:** only your own radio (the car you're in, or headphones) plays Spotify. It keeps playing when
-you get out of the car or a cutscene starts, for as long as the game keeps that radio playing; when the game turns it
-off, Spotify pauses. With `world_radios = true` in `vi_radio.toml`, a radio elsewhere that the game tunes to the
-station (a shop's, another car's) plays it too; Spotify then also runs while such a radio plays out of earshot, so
-songs can move on unheard.
-
 **Album cover:** `album_art = true` in `vi_radio.toml` shows the cover of the song that's playing as the station's icon
 (the one Spotify gives Windows for its media controls, cropped square). A song without a cover shows the Spotify icon.
 
@@ -111,20 +111,12 @@ songs can move on unheard.
 with Python and Pillow, run `python tools/make_icon.py picture.png icon_rgba.bin`, then put the file next to
 `vi_radio.asi`. A missing, unreadable or incorrectly sized override falls back to the built-in icon.
 
-**Updates:** when the game starts, it checks this repository's latest release. A newer `vi_radio.asi` (or
+**Updates:** about a minute into each game, it checks this repository's latest release. A newer `vi_radio.asi` (or
 `vi_radio.dll`, for a copy installed under that name) is downloaded, checked against the size and SHA-256 GitHub
 reports for it, and put in place for the next game start; the previous one stays as `vi_radio.asi.old` until the new
 one has run a minute. If a new version doesn't get going (it rejects your game build, or a few starts go by without it
-running a minute), the previous one comes back by itself and that version is skipped. Your own `icon_rgba.bin` is
-never replaced. Two settings in `vi_radio.toml` choose what happens:
-
-* `auto_update = on` (the default) updates by itself, `ask` asks you first in a Yes / No box when the game starts,
-  and `off` never checks (`true` / `false` work too).
-* `auto_update_rc = off` (the default) leaves release candidates (test versions before a release) alone; `on` or
-  `ask` takes them as well. It is never freer than `auto_update`: with `auto_update = off` nothing updates.
-
-A version that was only just installed checks for updates once it has run a minute instead; then `ask` waits for the
-next game start, so no box comes up while you play.
+running a minute), the previous one comes back by itself and that version is skipped. To turn updates off, put
+`auto_update = false` in `vi_radio.toml`. Your own `icon_rgba.bin` is never replaced.
 
 **Uninstall:** delete `vi_radio.asi`, any optional `icon_rgba.bin`, and the `vi_radio*` files it wrote next to them.
 
@@ -168,11 +160,6 @@ Logs are at ```vi_radio.log``` near the ```vi_radio.asi``` in a unified file tha
   -80 dB, so you only hear it through the game, and it is put back when you tune away or close the game. The old
   volume is kept in `vi_radio_spotify_volume.txt` until then, so after a crash the next start puts it back (or raise
   Spotify in the volume mixer yourself).
-* **Spotify's sound**: it records what Spotify plays, using Windows' per-app audio capture (Spotify's own process only,
-  never your microphone or any other app), to play it through the station and to follow its beat for the dancing. Some
-  antivirus programs, Kaspersky for one, count any audio recording as microphone access, so they may ask whether the
-  game's runtime (larp, VODKA, …) may use the microphone. That's this capture: allow it, or the station can't play
-  Spotify.
 * **Spotify's playback**: it plays and pauses Spotify through Windows' media controls (the ones your keyboard's media
   keys use), pauses a Spotify that was already playing when the game world loads (unless `pause_on_start = false`), and
   reads the song from them and the artists (and whether it is a local file) from Spotify's window (UI Automation,
@@ -188,11 +175,8 @@ Logs are at ```vi_radio.log``` near the ```vi_radio.asi``` in a unified file tha
 * **Spotify's mute**: muting Spotify in the volume mixer would silence it in the game too, so it is unmuted while the
   station plays and muted again afterwards.
 * **The internet, for updates only**: once per game start it asks GitHub's API for this repository's latest release
-  (and, with `auto_update_rc` on, its list of recent releases) and, if there is a newer one, downloads its
-  `vi_radio.asi` (or `vi_radio.dll`) from GitHub. Nothing else is fetched, and nothing is sent but a plain HTTPS
-  request (user agent `vi_radio/<version>`). Turned off with `auto_update = off` in `vi_radio.toml`.
-* **A message box**, only with `auto_update = ask` (or `auto_update_rc = ask`) and only when an update is out: it
-  asks at game start whether to update, and says when the update is in place.
+  and, if there is a newer one, downloads its `vi_radio.asi` (or `vi_radio.dll`) from GitHub. Nothing else is fetched, and nothing is sent but a plain
+  HTTPS request (user agent `vi_radio/<version>`). Turned off with `auto_update = false` in `vi_radio.toml`.
 * **Files next to the DLL**: `vi_radio.log` (what it did; look here if something is off), `vi_radio_state.json`,
   `vi_radio_spotify_volume.txt`, `vi_radio_loudness.txt` (local files measured); after an update `vi_radio.asi.old` and `vi_radio_update.txt` for a while.
 
