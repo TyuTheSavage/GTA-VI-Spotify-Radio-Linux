@@ -4,6 +4,7 @@
 ## Description
 - This mod allows your Spotify Audio to be routed to the in game radio with full functionality.
 - Can skip songs using X and B on  your Xbox controller (and the other respective mappings for other controllers or keyboard.
+- This project is integrated in [Six-Seven Launcher](https://github.com/TyuTheSavage/Six-Seven-Launcher) where it only needs the dependencies, setup is automatic.
 
 ## Compatibility
 - Tested with Larp on AMD and NVIDIA, Windows and Linux (v1.3.1).
