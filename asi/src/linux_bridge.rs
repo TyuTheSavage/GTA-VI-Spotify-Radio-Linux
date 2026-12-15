@@ -17,7 +17,9 @@ pub struct State {
 }
 
 pub fn enabled() -> bool {
-    std::env::var_os("VI_RADIO_LINUX_BRIDGE").is_some_and(|v| v == "1")
+    std::env::var("VI_RADIO_LINUX_BRIDGE")
+        .map(|v| v == "1")
+        .unwrap_or(cfg!(feature = "linux-bridge-default"))
 }
 
 /// Ask the host helper to synchronize playback/routing with the game's station and return MPRIS metadata.

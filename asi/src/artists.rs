@@ -28,6 +28,8 @@ pub struct Artists {
     last_full: Option<Instant>,
     last_local: Option<Instant>,
     last: Option<(String, String, String)>, // the song read last: title, album (media session's), title link's value
+    vol: Option<IUIAutomationElement>,       // Spotify's volume slider (volume()), kept while it answers
+    last_vol_search: Option<Instant>,
 }
 
 struct Link {
@@ -37,7 +39,7 @@ struct Link {
 
 impl Artists {
     pub const fn new() -> Self {
-        Self { uia: None, init_failed: None, bar: None, last_full: None, last_local: None, last: None }
+        Self { uia: None, init_failed: None, bar: None, last_full: None, last_local: None, last: None, vol: None, last_vol_search: None }
     }
 
     /// UI Automation is up (tried again a minute after a failure).
@@ -127,6 +129,45 @@ impl Artists {
     }
 }
 
+impl Artists {
+    /// Spotify's own volume slider (0..1), for issue #11's diagnostics (diag.rs); read only, never moved. In UIA it is
+    /// the slider whose range is 0..1 (the song position's range is the song's length in ms, the sidebar's in pixels),
+    /// so any UI language works. None: not found (Spotify's window closed, or its page not built), or searched for less
+    /// than 30 s ago (a search walks the whole page, on the link thread).
+    pub fn volume(&mut self) -> Option<f64> {
+        if !self.ready() { return None; }
+        let u = self.uia.as_ref()?;
+        if let Some(e) = &self.vol {
+            if let Some(v) = unsafe { e.GetCurrentPropertyValue(UIA_RangeValueValuePropertyId) }.ok().and_then(|v| f64::try_from(&v).ok()) {
+                if v.is_finite() { return Some(v); }
+            }
+            self.vol = None; // Spotify rebuilt its page
+        }
+        if self.last_vol_search.map(|t| t.elapsed() < Duration::from_secs(30)).unwrap_or(false) { return None; }
+        self.last_vol_search = Some(Instant::now());
+        unsafe {
+            let sliders = u.uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_SliderControlTypeId.0)).ok()?;
+            let cache = u.uia.CreateCacheRequest().ok()?;
+            for id in [UIA_RangeValueMinimumPropertyId, UIA_RangeValueMaximumPropertyId, UIA_RangeValueValuePropertyId] { cache.AddProperty(id).ok()?; }
+            let num = |e: &IUIAutomationElement, id| e.GetCachedPropertyValue(id).ok().and_then(|v| f64::try_from(&v).ok());
+            for hwnd in spotify_windows() {
+                let Ok(root) = u.uia.ElementFromHandle(HWND(hwnd as _)) else { continue };
+                let Ok(arr) = root.FindAllBuildCache(TreeScope_Descendants, &sliders, &cache) else { continue };
+                for i in 0..arr.Length().unwrap_or(0) {
+                    let Ok(e) = arr.GetElement(i) else { continue };
+                    let (Some(lo), Some(hi), Some(v)) = (num(&e, UIA_RangeValueMinimumPropertyId), num(&e, UIA_RangeValueMaximumPropertyId),
+                                                         num(&e, UIA_RangeValueValuePropertyId)) else { continue };
+                    if lo == 0.0 && hi == 1.0 && v.is_finite() {
+                        self.vol = Some(e);
+                        return Some(v);
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
 unsafe fn init() -> windows::core::Result<Uia> {
     let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
     if let Ok(u2) = uia.cast::<IUIAutomation2>() {
@@ -170,7 +211,7 @@ fn find(links: &[Link], title: &str, first: &str, stale: Option<&str>) -> Option
         let mut seen: Vec<&str> = Vec::new();
         let artists: Vec<String> = links[i + 1..].iter()
             .take_while(|a| {
-                let fresh = a.value.contains("/artist/") && !seen.contains(&a.value.as_str());
+                let fresh = artist_page(&a.value) && !seen.contains(&a.value.as_str());
                 if fresh { seen.push(a.value.as_str()); }
                 fresh
             })
@@ -181,6 +222,13 @@ fn find(links: &[Link], title: &str, first: &str, stale: Option<&str>) -> Option
         if first.is_empty() || artists.iter().any(|a| a == first) || first.starts_with(a0.as_str()) { return Some((i, artists)); }
     }
     None
+}
+
+/// An artist's own page (.../artist/<id>), not a page under it: the Now Playing view's "See discography" is a link
+/// too (issue #11, v0.3.1 showed it as an artist).
+fn artist_page(value: &str) -> bool {
+    value.split_once("/artist/").map(|(_, id)| !id.is_empty() && !id.split(['?', '#']).next().unwrap_or("").contains('/'))
+        .unwrap_or(false)
 }
 
 /// The title link of the song read last, if it had this title but another album (a remix or another version played
@@ -272,6 +320,20 @@ mod tests {
         assert_eq!(stale_link(&last, "Song", ""), None); // album unknown: never refused
         let no_album = Some(("Song".to_string(), String::new(), AL.to_string()));
         assert_eq!(stale_link(&no_album, "Song", "Album 2"), None);
+    }
+
+    #[test]
+    fn album_page_repeats_and_discography() {
+        // issue #11 (v0.3.1): "Carpenter Brut, Carpenter Brut, ... & See discography"
+        let disco = format!("{AR}/discography/all");
+        let mut links = vec![l("She Rules the Ruins", AL)];
+        for _ in 0..12 { links.push(l("Carpenter Brut", AR)); }
+        links.push(l("See discography", &disco));
+        assert_eq!(find(&links, "She Rules the Ruins", "Carpenter Brut", None), Some((0, vec!["Carpenter Brut".to_string()])));
+        // "See discography" right after the only artist
+        let links = [l("Song", AL), l("Carpenter Brut", AR), l("See discography", &disco)];
+        assert_eq!(find(&links, "Song", "Carpenter Brut", None), Some((0, vec!["Carpenter Brut".to_string()])));
+        assert!(artist_page(AR) && artist_page(&format!("{AR}?si=x")) && !artist_page(&disco) && !artist_page("https://x/artist/"));
     }
 
     #[test]

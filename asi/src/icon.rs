@@ -156,32 +156,12 @@ unsafe fn steer_view(view: usize, left: usize, record: usize) -> usize {
     if left == 0 || view == 0 || rq(view + 0x18) != left { return 0; }
     if retarget_view(view, record) { record } else { left }
 }
+
 /// art.rs: show this cover (`hash` of its pixels; 256x256 RGBA8, PIXELS bytes) on the wheel, or the Spotify icon again
 /// (None). keep() does it.
 pub fn show_art(cover: Option<(u64, Vec<u8>)>) {
     if cover.as_ref().is_some_and(|(_, p)| p.len() != PIXELS) { return; }
     if let Ok(mut a) = ART.lock() { a.want = Some(cover); }
-}
-
-/// Wine cannot decode the embedded PNG through WinRT. With album art enabled, the first cover arrives as raw RGBA
-/// from the Linux helper; use it to initialize the stable base texture, then the normal keep()/art() path installs it.
-pub fn install_external_base(px: &[u8]) -> bool {
-    if px.len() != PIXELS { return false; }
-    if ICON_BUF.load(Ordering::SeqCst) != 0 { return true; }
-    let image = crate::image_base();
-    if image == 0 { return false; }
-    let r = radio_object(image);
-    if r == 0 { return false; }
-    let Some(row) = (unsafe { our_row(r) }) else { return false };
-    let buf = unsafe { VirtualAlloc(std::ptr::null(), PIXELS, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) as usize };
-    if buf == 0 { log("icon: no memory for deferred Linux base"); return false; }
-    unsafe { std::ptr::copy_nonoverlapping(px.as_ptr(), buf as *mut u8, PIXELS); }
-    let old = unsafe { rq(row + 8) };
-    if old != VAULT_ICON_KEY as usize { OLD_ROW_ICON.store(old, Ordering::SeqCst); }
-    unsafe { wq(row + 8, VAULT_ICON_KEY as usize); set_changed(r); }
-    ICON_BUF.store(buf, Ordering::SeqCst);
-    log("icon: using first Linux cover to initialize the deferred icon texture");
-    true
 }
 
 /// What the wheel shows or is about to: the hash of a cover, or None for the Spotify icon. A cover that could not be
@@ -510,12 +490,13 @@ mod tests {
         impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
         let _cleanup = Cleanup(dir.clone());
         let path = dir.join("icon_rgba.bin");
-        let built_in = load_pixels(&path).expect("missing override uses embedded Spotify icon pixels");
+        let built_in = load_pixels(&path).expect("missing override uses embedded PNG on a fresh thread");
         assert_eq!(built_in.len(), PIXELS);
+        // SHA-256 of assets/icon.png's original RGBA pixels, identical to the legacy make_icon.py output.
         use sha2::{Digest, Sha256};
         assert_eq!(format!("{:x}", Sha256::digest(&built_in)),
             "b019615b7fd3b1c23531c7cfd9be1d501642f887399d83e9c39d7dc759f34e97",
-            "embedded icon must match the legacy make_icon.py RGBA output");
+            "embedded decoder must preserve the working legacy icon byte for byte");
         assert!(built_in.iter().skip(3).step_by(4).any(|&a| a < 255), "icon transparency is preserved");
         let custom = vec![37; PIXELS];
         std::fs::write(&path, &custom).unwrap();

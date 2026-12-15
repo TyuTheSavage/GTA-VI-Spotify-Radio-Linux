@@ -25,7 +25,7 @@
 use crate::game::*;
 use crate::log;
 use std::cell::UnsafeCell;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use windows::core::Interface;
 use windows::Win32::Media::Audio::*;
@@ -77,13 +77,17 @@ static FEED: AtomicBool = AtomicBool::new(false);
 static COMP: AtomicU32 = AtomicU32::new(0x3f80_0000);
 /// No feeding before this QPC time (f64 bits): the volume ramp after lowering.
 static HOLD_UNTIL: AtomicU64 = AtomicU64::new(0);
-/// Output gain (f32 bits), vi_inject_gain.
-static GAIN: AtomicU32 = AtomicU32::new(0x3f80_0000);
+/// Output gain (f32 bits), vi_inject_gain. The default adds about 3.5 dB to Spotify in-game.
+static GAIN: AtomicU32 = AtomicU32::new(0x3fc0_0000); // 1.5x
 /// A local file's loudness gain as applied now (dB, f32 bits), ramping to loud::target_db().
 static NORM_DB: AtomicU32 = AtomicU32::new(0);
 /// Headroom of the carrier song last written over (f32 bits, NaN = none yet), for the log.
 static CARRIER_DB: AtomicU32 = AtomicU32::new(0x7fc0_0000);
 static INFLIGHT: AtomicU32 = AtomicU32::new(0);
+/// Issue #11's diagnostics (diag.rs): 1 = Spotify was just lowered, 2 = its volume was just put back. Link thread only.
+static VOL_EVENT: AtomicU8 = AtomicU8::new(0);
+/// +1 at each of those changes, for beat.rs's level either side of it (a re-lowering keeps the same capture gain).
+static VOL_GEN: AtomicU32 = AtomicU32::new(0);
 
 /// Interleaved stereo f32 bits. Relaxed atomics (plain moves on x86): if the capture ever laps a stalled reader,
 /// that block is torn audio, never a data race.
@@ -257,6 +261,12 @@ pub fn linux_feed(on: bool) {
         log(if on { "inject: feeding on (Linux audio bridge)" } else { "inject: feeding off (Linux audio bridge)" });
     }
 }
+/// Spotify was just lowered (Some(true)) or put back (Some(false)) since the last call; for diag.rs.
+pub fn take_volume_event() -> Option<bool> {
+    match VOL_EVENT.swap(0, Ordering::Relaxed) { 1 => Some(true), 2 => Some(false), _ => None }
+}
+/// Counts Spotify's volume changes (lowered, put back); for beat.rs.
+pub fn volume_gen() -> u32 { VOL_GEN.load(Ordering::Relaxed) }
 
 /// Multiply captured samples by this (1/V_LOW while Spotify is lowered).
 pub fn capture_gain() -> f32 { f(&COMP) }
@@ -631,6 +641,8 @@ impl SpotifyVolume {
             let hold = if playing { HOLD } else { HOLD_PAUSED };
             HOLD_UNTIL.store((crate::beat::now_s() + hold.as_secs_f64()).to_bits(), Ordering::SeqCst);
             log(&format!("inject: Spotify lowered to {V_LOW} (was {:.2}); its audio goes through the game", self.saved.map_or(1.0, |s| s.0)));
+            VOL_EVENT.store(1, Ordering::Relaxed);
+            VOL_GEN.fetch_add(1, Ordering::Relaxed);
         }
         COMP.store((1.0 / V_LOW).to_bits(), Ordering::SeqCst);
         if !FEED.swap(true, Ordering::SeqCst) { log("inject: feeding on"); }
@@ -653,6 +665,8 @@ impl SpotifyVolume {
         drop(lock);
         self.restore_due = None;
         log(&format!("inject: Spotify volume back to {v:.2}{} ({} sessions)", if muted { ", muted" } else { "" }, sess.len()));
+        VOL_EVENT.store(2, Ordering::Relaxed);
+        VOL_GEN.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Link thread exit (unload): put the volume back now.

@@ -73,7 +73,6 @@ impl Art {
         let h = hash(&px);
         self.decoded = Some((raw, h));
         if crate::icon::art_target() != Some(h) {
-            if !crate::icon::install_external_base(&px) { return; }
             crate::icon::show_art(Some((h, px)));
         }
     }
@@ -136,7 +135,8 @@ fn thumbnail(props: &Props) -> windows::core::Result<Option<(u64, IRandomAccessS
     Ok(Some((h, stream.cast()?)))
 }
 
-/// Decode the built-in station PNG with Windows Imaging Component. The startup thread otherwise does not use COM.
+/// Decode the built-in station PNG on the calling thread, preserving its transparency.
+/// The startup thread does not otherwise use COM; balance our initialization after all WinRT objects drop.
 pub(crate) fn decode_icon(bytes: &[u8]) -> windows::core::Result<Option<Vec<u8>>> {
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
     let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
@@ -165,7 +165,9 @@ pub(crate) fn decode_icon(bytes: &[u8]) -> windows::core::Result<Option<Vec<u8>>
 fn decode(stream: &IRandomAccessStream, opaque: bool) -> windows::core::Result<Option<Vec<u8>>> {
     stream.Seek(0)?;
     let dec = BitmapDecoder::CreateAsync(stream)?.join()?;
-    let (w, h) = (dec.PixelWidth()?, dec.PixelHeight()?);
+    // Use the display-oriented dimensions and ask WIC to apply EXIF orientation. Some Windows Spotify thumbnails
+    // report the encoded JPEG dimensions, which can crop/rotate the visible cover incorrectly when EXIF is ignored.
+    let (w, h) = (dec.OrientedPixelWidth()?, dec.OrientedPixelHeight()?);
     // a strip (wider than 4:1) is no cover; its scaled size would also be huge
     if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || w.max(h) > 4 * w.min(h) { return Ok(None); }
     let (sw, sh, x, y) = crop(w, h);
@@ -175,7 +177,7 @@ fn decode(stream: &IRandomAccessStream, opaque: bool) -> windows::core::Result<O
     t.SetInterpolationMode(BitmapInterpolationMode::Fant)?;
     t.SetBounds(BitmapBounds { X: x, Y: y, Width: SIDE, Height: SIDE })?;
     let data = dec.GetPixelDataTransformedAsync(BitmapPixelFormat::Rgba8, BitmapAlphaMode::Straight, &t,
-                                                ExifOrientationMode::IgnoreExifOrientation, ColorManagementMode::DoNotColorManage)?
+                                                ExifOrientationMode::RespectExifOrientation, ColorManagementMode::DoNotColorManage)?
         .join()?.DetachPixelData()?;
     if data.len() != crate::icon::PIXELS { return Ok(None); }
     let mut px = data.to_vec();

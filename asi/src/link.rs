@@ -30,9 +30,10 @@ use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
 static STOP: AtomicBool = AtomicBool::new(false);
-/// After the player leaves our station Spotify plays on (lowered, inaudible) this long before it is paused.
+/// After the player leaves our station Spotify plays on (lowered, inaudible) this long before it is paused. Short: the
+/// song moves on unheard meanwhile (30 s skipped half a minute of a song each time the wheel passed the station).
 const GRACE: Duration = Duration::from_secs(5);
-/// Same, for a Spotify handed back playing (pause_on_start = false): short, or leaving the car would be 5 s of silence.
+/// Same, for a Spotify handed back playing (pause_on_start = false): shorter, or leaving the car would be GRACE of silence.
 const HANDBACK_GRACE: Duration = Duration::from_secs(2);
 /// pause_on_start: only a Spotify seen playing this soon after the link starts (the world just loaded) is paused.
 const START_CHECK: Duration = Duration::from_secs(15);
@@ -122,6 +123,7 @@ struct Link {
     local: Option<bool>,            // the song is a local file (None: not known yet)
     local_until: Option<Instant>,   // look for a local file's bar until then
     art: crate::art::Art,           // the album cover as the wheel icon (vi_radio.toml album_art, default off)
+    diag: crate::diag::Diag,        // issue #11's diagnostics (logging only)
 }
 
 /// How long a song with no track number is looked for in Spotify's bar as a local file.
@@ -158,7 +160,7 @@ fn run() {
                        next_read: Instant::now(), last_early: 0, linux_art_key: String::new(),
                        last_carrier: f32::NAN.to_bits(), last_sid: 0x10000, pause_on_start: true, start_check: None,
                        was_playing: false, loud, local: None, local_until: None,
-                       art: crate::art::Art::new(toml_bool(&toml, "album_art").unwrap_or(false)) };
+                       art: crate::art::Art::new(toml_bool(&toml, "album_art").unwrap_or(false)), diag: crate::diag::Diag::new() };
     if l.loud.is_on() { crate::files::start(l.loud.file_keys()); } // local files measured before they play
     l.pause_on_start = toml_bool(&toml, "pause_on_start").unwrap_or(true);
     if l.pause_on_start { l.start_check = Some(Instant::now() + START_CHECK); } else { log("link: pause_on_start = false: Spotify playing outside the game is left alone"); }
@@ -173,6 +175,8 @@ fn run() {
             if s != l.last_err { log(&format!("link: media session error: {s}")); l.last_err = s; }
             l.mgr = None; // ask for the manager again
         }
+        // issue #11's diagnostics: after the tick, so a slow look into Spotify never holds up its controls
+        l.diag.tick(&mut l.artists);
         // next full tick in 0.25 s (a new song is seen within that), or at once when the player tunes to / away from our
         // station, when a new song's artists are due to be asked for again, or when its cover is due to be read
         for _ in 0..5 {
