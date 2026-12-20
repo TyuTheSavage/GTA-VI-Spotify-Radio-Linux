@@ -43,6 +43,10 @@ jobs:
         working-directory: asi
         run: cargo build --release --locked
 
+      - name: Build Linux/Proton variant
+        working-directory: asi
+        run: cargo build --release --locked --features linux-bridge-default --target-dir target/proton
+
       - name: Test
         working-directory: asi
         run: cargo test --release --locked
@@ -64,9 +68,12 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item asi/target/release/vi_radio.dll dist/
           Copy-Item asi/target/release/vi_radio.dll dist/vi_radio.asi
+          Copy-Item asi/target/proton/release/vi_radio.dll dist/vi_radio-linux.asi
           Copy-Item asi/target/release/vi_radio.pdb dist/
+          Copy-Item tools/linux/vi_radio_linux.py dist/
           Compress-Archive -Path dist/vi_radio.asi -DestinationPath vi_radio.zip
-          $lines = foreach ($f in @("vi_radio.zip", "dist/vi_radio.asi", "dist/vi_radio.dll")) {
+          Compress-Archive -Path dist/vi_radio-linux.asi, dist/vi_radio_linux.py -DestinationPath vi_radio-linux.zip
+          $lines = foreach ($f in @("vi_radio.zip", "vi_radio-linux.zip", "dist/vi_radio.asi", "dist/vi_radio-linux.asi", "dist/vi_radio.dll")) {
             "$((Get-FileHash $f -Algorithm SHA256).Hash.ToLower())  $(Split-Path $f -Leaf)"
           }
           $lines | Out-File -Encoding ascii SHA256SUMS.txt
@@ -88,7 +95,9 @@ jobs:
           make_latest: ${{ contains(github.ref_name, '-') && 'false' || 'true' }}
           files: |
             vi_radio.zip
+            vi_radio-linux.zip
             dist/vi_radio.asi
+            dist/vi_radio-linux.asi
             dist/vi_radio.dll
             dist/vi_radio.pdb
             SHA256SUMS.txt

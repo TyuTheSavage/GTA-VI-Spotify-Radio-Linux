@@ -132,6 +132,7 @@ struct Link {
     local: Option<bool>,            // the song is a local file (None: not known yet)
     local_until: Option<Instant>,   // look for a local file's bar until then
     art: crate::art::Art,           // the album cover as the wheel icon (vi_radio.toml album_art, default off)
+    linux_art_key: String,
     diag: crate::diag::Diag,        // issue #11's diagnostics (logging only)
 }
 
@@ -174,7 +175,7 @@ fn run() {
                        next_read: Instant::now(), last_early: 0,
                        last_carrier: f32::NAN.to_bits(), last_sid: 0x10000, pause_on_start: true, continuous: false, start_check: None,
                        was_playing: false, session: false, no_session_told: false, no_session_since: None, loud, local: None, local_until: None,
-                       art: crate::art::Art::new(toml_bool(&toml, "album_art").unwrap_or(false)), diag: crate::diag::Diag::new() };
+                       art: crate::art::Art::new(toml_bool(&toml, "album_art").unwrap_or(false)), linux_art_key: String::new(), diag: crate::diag::Diag::new() };
     if l.loud.is_on() { crate::files::start(l.loud.file_keys()); } // local files measured before they play
     l.pause_on_start = toml_bool(&toml, "pause_on_start").unwrap_or(true);
     if l.pause_on_start { l.start_check = Some(Instant::now() + START_CHECK); } else { log("link: pause_on_start = false: Spotify playing outside the game is left alone"); }
@@ -204,7 +205,12 @@ fn run() {
         }
     }
     // unload: Spotify playing for us (lowered) would come back at full volume; pause it first (not one to hand back)
-    if l.ours_playing && crate::inject::installed() && !(l.was_playing && !l.pause_on_start) {
+    if crate::linux_bridge::enabled() {
+        if let Err(e) = crate::linux_bridge::poll(false, false, None, false, l.was_playing && !l.pause_on_start, false, "") {
+            log(&format!("link: Linux helper cleanup: {e}"));
+        }
+        crate::inject::linux_feed(false);
+    } else if l.ours_playing && crate::inject::installed() && !(l.was_playing && !l.pause_on_start) {
         if let Err(e) = l.pause_spotify() { log(&format!("link: pause on exit failed: {e}")); }
     }
     #[cfg(feature = "dev")] crate::rec::shutdown();
@@ -391,6 +397,73 @@ impl Link {
         // the game window is closing (close.rs): the station is over, Spotify is neither lowered nor asked to play, and
         // if it plays for the station it is paused below, without the grace
         let want = (by_radio || by_game) && !crate::close::closing();
+        // Under Proton, Spotify is a Linux process. The host helper owns its MPRIS and PipeWire session;
+        // this branch keeps the current Windows playback and own-radio decisions above.
+        if crate::linux_bridge::enabled() {
+            let skips = crate::pad::take();
+            let skip = skips.iter().find(|(at, _)| crate::pad::fresh(*at)).map(|(_, k)| match k {
+                crate::pad::Skip::Next => "next", crate::pad::Skip::Previous => "previous",
+            });
+            if want { self.left_at = None; }
+            else if self.ours_playing && self.left_at.is_none() { self.left_at = Some(Instant::now()); }
+            let grace_len = if self.was_playing && !self.pause_on_start { HANDBACK_GRACE } else { GRACE };
+            let grace = !want && self.ours_playing && (self.continuous || self.left_at.map(|t| t.elapsed() < grace_len).unwrap_or(false));
+            let route = want || grace;
+            let pause_initial = self.start_check.is_some() && !want;
+            let keep_playing = !route && self.continuous && self.ours_playing;
+            let art_on = self.art.enabled();
+            let state = match crate::linux_bridge::poll(want, route, skip, pause_initial, keep_playing, art_on, &self.linux_art_key) {
+                Ok(s) => { self.last_err.clear(); s }
+                Err(e) => {
+                    if e != self.last_err { log(&format!("link: Linux helper: {e}")); self.last_err = e; }
+                    crate::inject::linux_feed(false);
+                    crate::dance::MUSIC.store(false, Ordering::Relaxed);
+                    return Ok(());
+                }
+            };
+            crate::inject::linux_feed(route);
+            if art_on && state.art_key != self.linux_art_key {
+                // Keep asking the helper until it has successfully fetched and decoded the cover.
+                // A failed first HTTP/decode attempt must not permanently consume this art key.
+                if state.art_key.is_empty() || state.art_bytes.is_some() {
+                    self.linux_art_key = state.art_key.clone();
+                    self.art.tick_external(&format!("{}\0{}", state.title, state.artist), state.art_bytes.as_deref());
+                    if let Some(px) = state.art_bytes.as_ref() {
+                        log(&format!("art: Linux album cover received ({} RGBA bytes)", px.len()));
+                    }
+                }
+            }
+            if !art_on && !state.art_key.is_empty() { /* helper may cache artwork; display remains the Spotify icon */ }
+            let sid = crate::inject::sound_id();
+            if sid != self.last_sid {
+                if sid <= 0xffff && self.last_sid <= 0xffff { log(&format!("inject: station sound id {:#x} -> {sid:#x}", self.last_sid)); }
+                self.last_sid = sid;
+            }
+            self.last_want = want;
+            self.last_playing = state.playing;
+            if want && !self.ours_playing { self.was_playing = state.was_playing; }
+            if want { self.ours_playing = true; }
+            else if !grace { self.ours_playing = false; self.left_at = None; }
+            if self.start_check.is_some() && (!state.playing || want || self.start_check.is_some_and(|t| Instant::now() >= t)) {
+                if self.start_check.is_some_and(|t| Instant::now() >= t) && state.playing && !want {
+                    log("link: Linux Spotify was playing when the game started and could not be paused");
+                }
+                self.start_check = None;
+            }
+            crate::dance::MUSIC.store(state.playing, Ordering::Relaxed);
+            if !state.title.is_empty() {
+                let song = (state.title, state.artist);
+                if song != self.last_song {
+                    unsafe { songs::set_song(&song.0, &song.1); }
+                    log(&format!("link: Linux Spotify song -> {} / {}", song.0, song.1));
+                    self.last_song = song;
+                }
+            }
+            self.state(format!("ours={want} radio_on={on}{}{} linux_spotify={}",
+                if by_game && !by_radio { " via=game" } else { "" }, if grace { " (grace)" } else { "" },
+                if state.playing { "playing" } else { "stopped" }));
+            return Ok(());
+        }
         // Lower Spotify only while a started capture can feed the game; errors/restarters restore desktop output.
         let inj = crate::inject::installed() && crate::beat::available();
         if want { self.left_at = None; } else if self.ours_playing && self.left_at.is_none() { self.left_at = Some(Instant::now()); }

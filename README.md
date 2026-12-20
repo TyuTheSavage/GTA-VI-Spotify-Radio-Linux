@@ -171,9 +171,24 @@ VODKA and YOTIKZ have been tried.
 with your `vi_radio.log`. A working run helps as much as a broken one. The first report for each runtime or runtime
 version gets a row here, with your GitHub name and a link to your report.
 
-**Linux** (through Proton): this build doesn't work there, since it finds Spotify through Windows' own media controls
-and the Windows Spotify app. A Linux/Proton version lives on the [`linux`](../../tree/linux) branch, made, maintained
-and tested by [vantajem](../../issues/21). We can't test it ourselves.
+## Linux (Proton)
+
+The ASI still runs inside the Windows game through Proton. A small host-side helper connects to Linux Spotify through
+MPRIS and PipeWire/PulseAudio, routes its sound into the game, and supplies song metadata. Start the helper before
+launching the game:
+
+```sh
+sudo pacman -S --needed playerctl pipewire-pulse python-pillow
+python3 vi_radio_linux.py
+```
+
+Download `vi_radio-linux.zip` from Releases. Copy `vi_radio-linux.asi` into the runtime's `mods` folder and rename it
+to `vi_radio.asi`; keep `vi_radio_linux.py` beside it. This variant enables the helper bridge automatically. The helper
+must stay running while the game uses the Spotify station. Album art can be enabled with `album_art = true` in
+`vi_radio.toml` beside the ASI.
+
+On CachyOS, the ASI and helper have been exercised with larp v1.3.1-linux and Spotify from pacman. Other runtimes and
+distributions may need different package names or launch-environment settings.
 
 ## What It Touches
 

@@ -39,6 +39,23 @@ impl Art {
         Art { on, key: String::new(), started: None, next: 0, last_err: String::new(), decoded: None }
     }
 
+    pub fn enabled(&self) -> bool { self.on }
+
+    /// Apply already-decoded 256x256 RGBA pixels supplied by the Linux companion.
+    pub fn tick_external(&mut self, key: &str, pixels: Option<&[u8]>) {
+        if !self.on { return; }
+        if key != self.key { self.key = key.to_string(); self.decoded = None; }
+        match pixels {
+            Some(px) if px.len() == crate::icon::PIXELS => {
+                let h = hash(px);
+                self.decoded = Some((h, h));
+                if crate::icon::art_target() != Some(h) { crate::icon::show_art(Some((h, px.to_vec()))); }
+            }
+            None if crate::icon::art_target().is_some() => crate::icon::show_art(None),
+            _ => {}
+        }
+    }
+
     /// A read is due now (the link loop wakes up for it). Only in the song's read window: a tick that never gets to
     /// tick() (Spotify closed) does not keep the loop awake after it.
     pub fn due(&self) -> bool {

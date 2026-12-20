@@ -260,6 +260,14 @@ pub fn take_overlap() -> Option<String> {
 
 pub fn installed() -> bool { INSTALLED.load(Ordering::SeqCst) }
 pub fn feeding() -> bool { FEED.load(Ordering::Relaxed) }
+
+/// Linux companion audio is already isolated in a null sink; only gate the game ring here.
+pub fn linux_feed(on: bool) {
+    COMP.store(1.0f32.to_bits(), Ordering::SeqCst);
+    if FEED.swap(on, Ordering::SeqCst) != on {
+        log(if on { "inject: feeding on (Linux audio bridge)" } else { "inject: feeding off (Linux audio bridge)" });
+    }
+}
 /// Spotify was just lowered (Some(true)) or put back (Some(false)) since the last call; for diag.rs.
 pub fn take_volume_event() -> Option<bool> {
     match VOL_EVENT.swap(0, Ordering::Relaxed) { 1 => Some(true), 2 => Some(false), _ => None }

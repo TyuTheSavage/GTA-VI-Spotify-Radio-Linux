@@ -22,3 +22,5 @@
 !/tools/
 /tools/*
 !/tools/make_icon.py
+!/tools/linux/
+!/tools/linux/vi_radio_linux.py

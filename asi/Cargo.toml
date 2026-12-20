@@ -9,6 +9,8 @@ repository = "https://github.com/c4k3ss/GTA-VI-Spotify-Radio"
 [features]
 # research exports for tools/inject.py `call` (memory dumps, text/native logs, watchpoints, the mixer recorder)
 dev = []
+# Enable the host-side Linux Spotify helper bridge in a Windows ASI loaded by Proton.
+linux-bridge-default = []
 
 [lib]
 crate-type = ["cdylib"]
