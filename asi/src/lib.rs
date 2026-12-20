@@ -36,8 +36,8 @@ pub mod diag;
 pub mod files;
 pub mod art;
 pub mod update;
+pub mod close;
 pub mod pad;
-mod linux_bridge;
 mod hidpad;
 
 /// The game build every address in this DLL is for: the Xbox Series master build 1.0.2.1 (larp maps it as
@@ -86,8 +86,8 @@ pub fn our_path() -> std::path::PathBuf {
     std::path::PathBuf::from(String::from_utf16_lossy(&buf[..n]))
 }
 
-/// The process we are loaded into is rundll32 (the exit guard of inject.rs or the updater's box helper, which only need
-/// the vi_guard / vi_box export and must not start anything). Any other host is a game runtime (larp.exe, or whatever loads .asi files).
+/// The process we are loaded into is rundll32 (the updater's box helper, which only needs the vi_box export and must not
+/// start anything). Any other host is a game runtime (larp.exe, or whatever loads .asi files).
 fn host_is_rundll32() -> bool {
     let mut buf = [0u16; 1024];
     let n = unsafe { GetModuleFileNameW(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
@@ -103,6 +103,8 @@ unsafe fn signature(base: usize, size: usize) -> (usize, usize) {
         (songs::FN_TEXT_RESOLVE, songs::PRO_RESOLVE.to_vec()),
         (songs::FN_TITLE_KEY, songs::PRO_KEY.to_vec()),
         (songs::FN_ARTIST_KEY, songs::PRO_KEY.to_vec()),
+        (songs::FN_TITLE_STREAM_KEY, songs::PRO_STREAM_KEY.to_vec()),
+        (songs::FN_ARTIST_STREAM_KEY, songs::PRO_STREAM_KEY.to_vec()),
     ];
     for s in dance::SITES { sites.push((s, hook::rel32_call(base + s, base + dance::FN_STREAM_FOR).to_vec())); }
     for s in dance::DIRECT { sites.push((s, hook::rel32_call(base + s, base + dance::FN_STATION_STREAM).to_vec())); }
@@ -179,34 +181,19 @@ unsafe fn pe_timestamp(base: usize) -> u32 {
 }
 
 pub fn image_base() -> usize { IMAGE.load(Ordering::SeqCst) }
-/// Wait (reads only) until the game has what the install steps patch: the station list, the wheel's UI table, The
-/// Vault's text entry and the icon slot table. Loaded from Larp\mods\ the DLL starts with the process, long before
+/// Wait (reads only) until the game has what the install steps use: the station list, the wheel's UI table and the
+/// icon slot table. Loaded from Larp\mods\ the DLL starts with the process, long before
 /// those exist; loaded into a running game they are all there at once. Returns the (current) radio object.
 unsafe fn wait_ready(image: usize) -> Option<usize> {
     let t0 = std::time::Instant::now();
     let mut last = String::new();
-    let mut next_text_scan = t0;
     loop {
         let r = game::radio_object(image);
         let missing: Vec<&str> = if r == 0 { vec!["radio object"] } else {
-            let mut m: Vec<&str> = [("stations", setup::template_ready(r)), ("wheel UI table", setup::ui_ready(r)),
-                                    ("icon slots", icon::ready(image))]
-                .iter().filter(|p| !p.1).map(|p| p.0).collect();
-            // The Vault's text entry: at the known address under larp. Elsewhere (vodka keeps it at another address on
-            // each launch) it is looked for by a scan, every 10 s and only once the rest is there; waiting for the known
-            // address alone made the station appear two minutes into the game, however early everything else was ready.
-            if !setup::text_known() {
-                let scan_due = m.is_empty() && std::time::Instant::now() >= next_text_scan;
-                if scan_due { next_text_scan = std::time::Instant::now() + std::time::Duration::from_secs(10); }
-                if scan_due && setup::text_scan_finds() { log("ready: station text found by scanning (not at the known address)"); }
-                else { m.push("station texts"); }
-            }
-            m
+            [("stations", setup::template_ready(r)), ("wheel UI table", setup::ui_ready(r)), ("icon slots", icon::ready(image))]
+                .iter().filter(|p| !p.1).map(|p| p.0).collect()
         };
-        // the text entry may be later than that: then set_name scans for it, so don't wait for it forever
-        let only_text = missing == ["station texts"] && t0.elapsed().as_secs() >= 120;
-        if missing.is_empty() || only_text {
-            if only_text { log("ready: station text not at the known address after 2 min; going on (set_name scans)"); }
+        if missing.is_empty() {
             let waited = t0.elapsed().as_secs();
             if waited >= 2 {
                 log(&format!("ready after {waited} s; settling 5 s"));
@@ -236,7 +223,7 @@ fn retry<T>(what: &str, tries: u32, secs: u64, mut f: impl FnMut() -> Result<T, 
 }
 
 /// A bug of ours that panics is logged, and ends only the thread it happened on: the background threads (std threads:
-/// link, files, update) and the start-up thread (main_thread catches it) stop, the game goes on; the beat capture
+/// link, files, update, close) and the start-up thread (main_thread catches it) stop, the game goes on; the beat capture
 /// restarts a few times first (beat.rs run), and the link thread puts Spotify's volume back (inject.rs). Release builds
 /// unwind for this (Cargo.toml); with panic = "abort" up to v0.3.1 any such slip ended the whole game, without a larp
 /// crash report (v0.3.1: the beat thread, after a long session). A panic inside a game hook still ends the game: it
@@ -325,8 +312,18 @@ fn start_up() -> u32 { unsafe {
     let Some(clone) = retry("add_station", 30, 2, || setup::add_station(r)) else { RUNNING.store(false, Ordering::SeqCst); return 1; };
     // the music guard first: self-contained, survives unloads (see silence.rs); covers the old 0x219a62 call-site hook too
     if let Err(e) = silence::install(base, clone) { log(&format!("silence: {e}")); }
-    retry("patch_ui", 30, 2, || setup::patch_ui(r));
-    if retry("set_name", 6, 10, || setup::set_name("Spotify")).is_some() { game::set_changed(r); }
+    // the station name, then the text lookup's hook that answers it (and the song names, step 4), then our wheel row
+    // that hands its key out
+    setup::write_name(clone + setup::NAME_OFF, "Spotify");
+    let (tbuf, abuf, sgen) = match songs::install(base, clone + setup::NAME_OFF) {
+        Ok(x) => x,
+        Err(e) => {
+            log(&format!("songs: {e}; no song names on the wheel{}, the station plays without them",
+                         if songs::name_in() { "" } else { " and no station name" }));
+            (0, 0, 0)
+        }
+    };
+    let row = retry("row", 30, 2, || setup::install_row(base, r)) == Some(true);
     // in-car dancing on our station (fake stream for the dance call sites, see dance.rs)
     if let Err(e) = dance::install(base, clone) { log(&format!("dance: {e}")); }
     // item 3: Spotify's audio through the game's wave players (inject.rs; the link lowers Spotify's own output)
@@ -334,17 +331,15 @@ fn start_up() -> u32 { unsafe {
     // item 5: the dance follows the Spotify song's tempo (beat.rs captures Spotify's audio, and feeds inject's ring)
     beat::start();
     // step 3: the wheel icon (embedded PNG, optionally overridden by icon_rgba.bin next to the DLL); 1/2/8 = not there yet.
-    // The slot swap follows in the loop at the end (icon::keep).
-    retry("icon", 24, 5, || match icon::vi_icon_install(std::ptr::null()) {
-        0 => Ok(()),
-        rc @ (1 | 2 | 8) => Err(format!("install returned {rc}")),
-        rc => { log(&format!("icon install failed: {rc} (not retried)")); Ok(()) }
-    });
-    // step 4: song title + artist on the wheel
-    let (tbuf, abuf, sgen) = match songs::install(base) {
-        Ok(x) => x,
-        Err(e) => { log(&format!("songs: {e}; no song names on the wheel, the station plays without them")); (0, 0, 0) }
-    };
+    // Our slot and texture follow in the loop at the end (icon::keep), once the game's own icons are loaded.
+    // (without our row the wheel never asks for our icon: nothing to install)
+    if row {
+        retry("icon", 24, 5, || match icon::vi_icon_install(std::ptr::null()) {
+            0 => Ok(()),
+            rc @ (1 | 2 | 8) => Err(format!("install returned {rc}")),
+            rc => { log(&format!("icon install failed: {rc} (not retried)")); Ok(()) }
+        });
+    } else { log("icon: not installed (no wheel row of ours)"); }
     // state for the tools (same keys as tools/custom.bak.json)
     let state = format!("{{\"pid\": {}, \"image\": {}, \"R\": {}, \"clone\": {}, \"label\": {}, \"title\": {}, \"artist\": {}, \"gen\": {}, \"link\": \"dll\"}}
 ",
@@ -354,13 +349,16 @@ fn start_up() -> u32 { unsafe {
     // step 5: the Spotify link (play/pause by station, song text, dance gate), in-process. Also without the song text:
     // before v0.3.2-rc.4 a failed songs::install (another mod's hook in the way, issues #8/#10) left the station silent
     link::start();
+    // Spotify's volume back when the game window is closed (close.rs)
+    close::start();
     // self-update from GitHub releases (installed copies only, see update.rs)
     update::start();
-    // from here on: keep our icon in The Vault's slot (the game streams that icon in when the wheel first shows our
-    // row, and may stream it again later) until an unload asks us to stop (vi_link_stop -> QUIT)
+    // from here on: our icon slot (made once the game's station icons are loaded) and the covers in it, until an unload
+    // asks us to stop (vi_link_stop -> QUIT)
     while !QUIT.load(Ordering::SeqCst) {
         icon::keep(base); // 10 times a second: a new cover goes up within 0.1 s of being read
         #[cfg(feature = "dev")] textlog::drain(false);
+        #[cfg(feature = "dev")] setup::dev_tick();
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     #[cfg(feature = "dev")] textlog::drain(true);
@@ -369,7 +367,7 @@ fn start_up() -> u32 { unsafe {
 } }
 
 #[no_mangle]
-pub unsafe extern "system" fn DllMain(hinst: HINSTANCE, reason: u32, _: *mut core::ffi::c_void) -> BOOL {
+pub unsafe extern "system" fn DllMain(hinst: HINSTANCE, reason: u32, reserved: *mut core::ffi::c_void) -> BOOL {
     if reason == DLL_PROCESS_ATTACH {
         OUR_MODULE = hinst as HMODULE;
         if host_is_rundll32() { return TRUE; } // ACTIVE stays false: detach touches nothing
@@ -379,6 +377,11 @@ pub unsafe extern "system" fn DllMain(hinst: HINSTANCE, reason: u32, _: *mut cor
     } else if reason == DLL_PROCESS_DETACH {
         // an idle second copy owns nothing: leave the active copy's patches alone
         if !ACTIVE.load(Ordering::SeqCst) { return TRUE; }
+        // FreeLibrary (reserved null): our row out first, so the wheel stops asking for our name and icon before their
+        // hooks go. At process exit (non-null) every other thread is already gone, maybe holding a lock the row and icon
+        // removals take, and nothing they undo outlives the process (our code and data stay mapped till the end)
+        let unload = reserved.is_null();
+        if unload { setup::teardown_row(); }
         if !INSTANCE.is_null() { CloseHandle(INSTANCE); INSTANCE = std::ptr::null_mut(); }
         link::on_detach();
         #[cfg(feature = "dev")] { watch::vi_watch_clear(std::ptr::null()); natlog::vi_natlog_off(std::ptr::null()); }
@@ -387,8 +390,8 @@ pub unsafe extern "system" fn DllMain(hinst: HINSTANCE, reason: u32, _: *mut cor
         inject::teardown(); // before silence: it sets the guard back to blocking
         silence::teardown();
         #[cfg(feature = "dev")] textlog::vi_textlog_off(std::ptr::null());
-        icon::vi_icon_remove(std::ptr::null());
-        // the clone page and the station text pointer into it stay: the page is never freed, so nothing dangles
+        if unload { icon::vi_icon_remove(std::ptr::null()); }
+        // the clone page stays (never freed, so nothing dangles); the clone stays on the wheel with no row: no name, no icon
     }
     TRUE
 }

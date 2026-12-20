@@ -46,37 +46,6 @@ impl Art {
             && s.elapsed() < FETCH_AT[FETCH_AT.len() - 1] + Duration::from_secs(1))
     }
 
-    pub fn enabled(&self) -> bool { self.on }
-
-    /// Apply a 256x256 RGBA cover decoded by the Linux helper, then pass it to the existing texture renderer.
-    pub fn tick_external(&mut self, song_key: &str, bytes: Option<&[u8]>) {
-        if !self.on { return; }
-        if song_key != self.key {
-            self.key = song_key.to_string();
-            self.started = None;
-            self.next = FETCH_AT.len();
-            self.decoded = None;
-        }
-        let Some(bytes) = bytes else {
-            if crate::icon::art_target().is_some() { crate::icon::show_art(None); }
-            return;
-        };
-        if bytes.len() != crate::icon::PIXELS {
-            log(&format!("art: Linux helper sent {} cover bytes, want {} RGBA bytes", bytes.len(), crate::icon::PIXELS));
-            return;
-        }
-        let mut raw = 0xcbf29ce484222325u64;
-        for &b in bytes { raw = (raw ^ b as u64).wrapping_mul(0x100000001b3); }
-        if self.decoded.is_some_and(|(r, p)| r == raw && crate::icon::art_target() == Some(p)) { return; }
-        let mut px = bytes.to_vec();
-        for a in px.iter_mut().skip(3).step_by(4) { *a = 255; }
-        let h = hash(&px);
-        self.decoded = Some((raw, h));
-        if crate::icon::art_target() != Some(h) {
-            crate::icon::show_art(Some((h, px)));
-        }
-    }
-
     /// Each link tick with the song's media properties (`key`: loud::key of the song).
     pub fn tick(&mut self, props: &Props, key: &str) {
         if !self.on { return; }
@@ -138,7 +107,12 @@ fn thumbnail(props: &Props) -> windows::core::Result<Option<(u64, IRandomAccessS
 /// Decode the built-in station PNG on the calling thread, preserving its transparency.
 /// The startup thread does not otherwise use COM; balance our initialization after all WinRT objects drop.
 pub(crate) fn decode_icon(bytes: &[u8]) -> windows::core::Result<Option<Vec<u8>>> {
-    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+    use windows::Win32::System::Com::{CoIncrementMTAUsage, CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+    // The process's MTA kept for good (the cookie is never given back). Where this thread's CoUninitialize below is the
+    // MTA's last, COM tears it down while the decoder's own thread-pool work may still run: the unit test crashed so on
+    // a PC without another COM user (#30). In the game other threads keep the MTA anyway.
+    static KEEP_MTA: std::sync::Once = std::sync::Once::new();
+    KEEP_MTA.call_once(|| unsafe { let _ = CoIncrementMTAUsage(); });
     let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     if initialized == windows::Win32::Foundation::RPC_E_CHANGED_MODE {
         // A development caller may already be STA. Keep its apartment and decode on a fresh MTA worker instead.
@@ -165,9 +139,7 @@ pub(crate) fn decode_icon(bytes: &[u8]) -> windows::core::Result<Option<Vec<u8>>
 fn decode(stream: &IRandomAccessStream, opaque: bool) -> windows::core::Result<Option<Vec<u8>>> {
     stream.Seek(0)?;
     let dec = BitmapDecoder::CreateAsync(stream)?.join()?;
-    // Use the display-oriented dimensions and ask WIC to apply EXIF orientation. Some Windows Spotify thumbnails
-    // report the encoded JPEG dimensions, which can crop/rotate the visible cover incorrectly when EXIF is ignored.
-    let (w, h) = (dec.OrientedPixelWidth()?, dec.OrientedPixelHeight()?);
+    let (w, h) = (dec.PixelWidth()?, dec.PixelHeight()?);
     // a strip (wider than 4:1) is no cover; its scaled size would also be huge
     if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || w.max(h) > 4 * w.min(h) { return Ok(None); }
     let (sw, sh, x, y) = crop(w, h);
@@ -177,7 +149,7 @@ fn decode(stream: &IRandomAccessStream, opaque: bool) -> windows::core::Result<O
     t.SetInterpolationMode(BitmapInterpolationMode::Fant)?;
     t.SetBounds(BitmapBounds { X: x, Y: y, Width: SIDE, Height: SIDE })?;
     let data = dec.GetPixelDataTransformedAsync(BitmapPixelFormat::Rgba8, BitmapAlphaMode::Straight, &t,
-                                                ExifOrientationMode::RespectExifOrientation, ColorManagementMode::DoNotColorManage)?
+                                                ExifOrientationMode::IgnoreExifOrientation, ColorManagementMode::DoNotColorManage)?
         .join()?.DetachPixelData()?;
     if data.len() != crate::icon::PIXELS { return Ok(None); }
     let mut px = data.to_vec();
